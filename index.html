@@ -4060,16 +4060,7 @@ function printTicket80mm({ nomeRestaurante, cliente, hora, itensTexto, observaco
 
   </div>
 
-  <script>
-    window.onload = () => {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          window.print();
-        });
-      });
-    };
-  <\/script>
-</body>
+  <script>/* impressão disparada pelo pai via iframe.onload */<\/script></body>
 </html>`.trim();
 
   // cria iframe invisível (você já tem _getPrintIframe)
@@ -4096,10 +4087,27 @@ function printTicket80mm({ nomeRestaurante, cliente, hora, itensTexto, observaco
     if (typeof onAfter === "function") onAfter();
   };
 
-  iframe.contentWindow.addEventListener("afterprint", cleanup, { once: true });
-  setTimeout(cleanup, 1000);
-}
+  // FIX: usa iframe.onload do PAI em vez de window.onload dentro do iframe.
+  // Garante que o listener "afterprint" fica registado ANTES de print() ser chamado,
+  // eliminando a race condition em modo kiosk (--kiosk-printing).
+  iframe.onload = function () {
+    try {
+      // afterprint registado ANTES do print() — sem race condition
+      iframe.contentWindow.addEventListener("afterprint", cleanup, { once: true });
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          iframe.contentWindow.print();
+        });
+      });
+    } catch (e) {
+      console.error("Erro ao disparar impressao no iframe:", e);
+      cleanup();
+    }
+  };
 
+  // FIX: timeout estendido (8s) — kiosk mode pode demorar mais que 1s
+  setTimeout(cleanup, 8000);
+}
 async function printOrder() {
   const btn = document.getElementById("print-btn");
   if (isSavingOrder) return;
@@ -5351,32 +5359,41 @@ let isPrintingNow = false;
 if (PRINT_MODE) {
   console.log("🖨️ Modo impressão ATIVO:", STATION);
 
-  setInterval(async () => {
-  if (isPrintingNow) return;
+  // FIX: aguarda window.load + inicialização assíncrona (syncMenu, DOM, etc.)
+  // antes de começar o polling — elimina race condition no arranque.
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      console.log("🖨️ Polling de impressão iniciado.");
 
-  try {
-    const res = await fetch(`${BASE}?action=getNextOrder&station=${encodeURIComponent(STATION)}`);
-    const data = await res.json();
+      setInterval(async () => {
+        if (isPrintingNow) return;
 
-    if (data.ok && data.pedido) {
-      isPrintingNow = true;
+        try {
+          const res = await fetch(`${BASE}?action=getNextOrder&station=${encodeURIComponent(STATION)}`);
+          const data = await res.json();
 
-      await printOrderFromServer(data.pedido);
+          if (data.ok && data.pedido) {
+            isPrintingNow = true;
 
-      // pequeno respiro
-      setTimeout(() => { isPrintingNow = false; }, 300);
-    }
+            await printOrderFromServer(data.pedido);
 
-  } catch (err) {
-    console.error("Erro no loop de impressão:", err);
-    isPrintingNow = false;
-  }
-}, 1500);
+            // FIX: respiro maior para garantir que afterprint terminou
+            setTimeout(() => { isPrintingNow = false; }, 500);
+          }
+
+        } catch (err) {
+          console.error("Erro no loop de impressão:", err);
+          isPrintingNow = false;
+        }
+      }, 1500);
+
+    }, 3000); // 3s após window.load — garante DOM + syncMenu concluídos
+  });
 
 } else {
   console.log("Modo impressão DESLIGADO. Para imprimir, abra com ?mode=print");
 }
-(function horaAutoMask(){
+    (function horaAutoMask(){
   const el = document.getElementById("hora");
   if (!el) return;
 
